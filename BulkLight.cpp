@@ -1,0 +1,796 @@
+﻿// BulkLight.cpp
+#if !defined(AFX_STDAFX_H__A9DB83DB_A9FD_11D0_BFD1_444553540000__INCLUDED_)
+#define AFX_STDAFX_H__A9DB83DB_A9FD_11D0_BFD1_444553540000__INCLUDED_
+
+// 1. 先定义关键宏
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+
+// 2. 先包含标准库 (关键!)
+#include <stdlib.h>
+#include <stdio.h>
+#include <math.h>
+#include <assert.h>
+#include <algorithm>
+
+// 3. 显式处理 exit 声明冲突
+#ifdef _MSC_VER
+#pragma warning(push)
+#pragma warning(disable: 4005) // 禁用宏重定义警告
+#define _CRT_DECLARE_NONSTDC_NAMES 1 // 允许标准名称
+#include <corecrt.h> // 显式包含 CRT 声明
+#pragma warning(pop)
+#endif
+
+// 4. 包含 Windows 头文件
+#include <windows.h>
+#include <mmsystem.h>
+
+// 5. OpenGL 头文件
+#include <GL/gl.h>
+#include <GL/glu.h>
+#include <GL/glaux.h>
+
+// 6. 库链接
+#pragma comment(lib, "winmm.lib")
+#pragma comment(lib, "opengl32.lib")
+#pragma comment(lib, "glu32.lib")
+#pragma comment(lib, "glaux.lib")
+
+#include "BulkLight.h"
+#ifndef GL_CLAMP_TO_EDGE
+#define GL_CLAMP_TO_EDGE 0x812F
+#endif
+
+// 7. 宏定义
+#define RAND_COORD(x) ((float)rand()/RAND_MAX * (x))
+#define FRAND (((float)rand()-(float)rand())/RAND_MAX)
+
+// 8. 使用标准 min/max
+using std::min;
+using std::max;
+
+#endif // !defined(AFX_STDAFX_H__A9DB83DB_A9FD_11D0_BFD1_444553540000__INCLUDED_)
+#pragma once
+
+static float lightPosition[] = { 0.0f, 5.0f, 0.0f, 1.0f }; // y=5.0
+static float diffuseLight[] = { 1.0f, 1.0f, 0.8f, 1.0f };  // 暖白色
+static float specularLight[] = { 1.0f, 1.0f, 0.8f, 1.0f };
+BulkLight::BulkLight() {
+    m_Angle = 0.0f;
+
+    // 初始化GLU二次曲面对象
+    m_quadric = gluNewQuadric();
+    if (m_quadric) {
+        gluQuadricNormals(m_quadric, GLU_SMOOTH);
+        gluQuadricTexture(m_quadric, GL_TRUE); // <<< 修改：开启纹理坐标生成
+    }
+
+    // 初始化体积光参数
+    m_lightHeight = 5.0f;
+    m_lightSamples = 64;
+    m_lightDecay = 0.95f;
+    m_lightExposure = 0.3f;
+
+    // 保留原变量初始化
+    m_bRedX = m_bGreenX = m_bBlueX = 0.0f;
+    m_bRedY = m_bGreenY = m_bBlueY = 0.0f;
+    m_bYellowX = m_bYellowY = 0.0f;
+    m_bCyanX = m_bCyanY = 0.0f;
+    m_bMagentaX = m_bMagentaY = 0.0f;
+    m_bWhiteX = m_bWhiteY = 0.0f;
+
+    // 初始化尘埃粒子系统
+    m_dustParticles = nullptr;
+    m_numDustParticles = 0;
+    m_particleTime = 0.0f;
+    // 体积光参数调整为尘埃参数
+    m_lightHeight = 5.0f;
+    m_lightSamples = 500;   // 粒子数量
+    m_lightDecay = 0.95f;   // 透明度衰减
+    m_lightExposure = 0.3f; // 亮度强度
+
+    // 初始化光源位置 (现在这只是一个初始值，会被动画覆盖)
+    m_lightPosition[0] = 4.0f;
+    m_lightPosition[1] = 4.0f;
+    m_lightPosition[2] = 0.0f;
+
+    // 初始化新的轨道参数
+    m_orbitalTime = 0.0f;
+    m_orbitRadius = 5.0f; // 让光源在半径为4的圆上运动
+    m_orbitHeight = 4.0f; // 轨道的高度固定在 y=4
+    m_orbitSpeed = 0.3f;  // 动画速度，可以调整
+
+
+}
+BulkLight::~BulkLight() {
+	CleanUp();
+
+    // 清理粒子系统
+    if (m_dustParticles) {
+        delete[] m_dustParticles;
+        m_dustParticles = nullptr;
+    }
+}
+
+void BulkLight::CleanUp() {
+    if (m_quadric) {
+        gluDeleteQuadric(m_quadric);
+        m_quadric = nullptr;
+    }
+}
+
+// 初始化尘埃粒子
+void BulkLight::InitDustParticles(int numParticles) {
+    if (m_dustParticles) {
+        delete[] m_dustParticles;
+        m_dustParticles = nullptr;
+    }
+
+    m_numDustParticles = numParticles;
+    m_dustParticles = new DustParticle[m_numDustParticles];
+
+    // 初始化所有粒子
+    for (int i = 0; i < m_numDustParticles; ++i) {
+        ResetDustParticle(i);
+    }
+}
+
+ //重置单个粒子
+void BulkLight::ResetDustParticle(int index) {
+    DustParticle& p = m_dustParticles[index];
+
+    // --- 在光源的局部坐标系中定义光锥 ---
+    float coneApexY = 0.0f;           // 局部顶点永远是 (0,0,0)
+    float coneLength = 7.0f;          // 定义光锥的长度，可以调整
+    float coneBaseRadius = 2.0f;      // 光锥末端的半径
+
+    // 1. 在光锥长度范围内随机生成一个距离
+    float lengthRatio = (rand() % 100) / 100.0f; // 0.0 (顶点) 到 1.0 (末端)
+    p.y = coneApexY - lengthRatio * coneLength;  // 粒子在局部的-Y轴上
+
+    // 2. 根据距离计算该位置的光锥半径
+    float radius = coneBaseRadius * lengthRatio;
+
+    // 3. 随机一个平面角度
+    float angle = (rand() % 1000) / 1000.0f * 3.14159265f * 2.0f;
+
+    // 4. 计算局部的 X 和 Z 位置
+    p.x = cos(angle) * radius;
+    p.z = sin(angle) * radius;
+
+    // 5. 设置局部速度 - 模拟沿光锥向下扩散
+    float speed = 0.03f + 0.02f * lengthRatio;
+    float radialSpeed = 0.015f * lengthRatio;
+    float dirX = 0.0f, dirZ = 0.0f;
+    if (radius > 0.01f) {
+        dirX = p.x / radius;
+        dirZ = p.z / radius;
+    }
+    p.vx = dirX * radialSpeed;
+    p.vy = -speed; // 速度永远是沿着局部的 -Y 方向
+    p.vz = dirZ * radialSpeed;
+
+    // --- 其他属性设置 (这部分逻辑可以保持) ---
+    p.ax = (rand() % 100 - 50) / 10000.0f;
+    p.ay = -0.001f;
+    p.az = (rand() % 100 - 50) / 10000.0f;
+
+    p.r = 1.0f;
+    p.g = 1.0f;
+    p.b = 0.85f + (rand() % 30) / 100.0f;
+
+    p.a = 0.3f + 0.3f * lengthRatio;
+    p.size = 0.5f + 1.5f * lengthRatio;
+
+    p.maxLife = 1.5f + 2.0f * lengthRatio;
+    p.lifetime = p.maxLife;
+    p.active = true;
+}
+
+//void BulkLight::ResetDustParticle(int index) {
+//    DustParticle& p = m_dustParticles[index];
+//
+//    // 生成位置在球体上方 (球体半径1.0，所以y=1.2到2.0之间)
+//    float baseHeight = 1.1f; // 球体顶部上方0.1单位
+//    float heightRange = 1.5f; // 向上延伸1.5单位
+//
+//    // 从光源到球体上方的锥形区域内生成粒子
+//    float coneHeight = m_lightHeight - baseHeight;
+//    float coneRadius = 1.2f; // 光束底部半径
+//
+//    // 随机高度 (从球体上方到光源之间)
+//    float heightRatio = (rand() % 100) / 100.0f;
+//    p.y = baseHeight + heightRatio * (m_lightHeight - baseHeight - 0.3f); // 留点空间给光源
+//
+//    // 随机角度
+//    float angle = (rand() % 1000) / 1000.0f * 3.14159265f * 2.0f;
+//
+//    // 随机半径 (锥形分布，越靠近光源半径越大)
+//    float radiusRatio = (p.y - baseHeight) / (m_lightHeight - baseHeight);
+//    float maxRadius = coneRadius * radiusRatio;
+//    float radius = maxRadius * (rand() % 100) / 100.0f;
+//
+//    p.x = cos(angle) * radius;
+//    p.z = sin(angle) * radius;
+//
+//    // 随机初始速度 (从光源方向发散)
+//    float directionX = p.x / max(0.1f, radius); // 归一化方向
+//    float directionZ = p.z / max(0.1f, radius);
+//
+//    // 速度向量指向远离光源中心的方向
+//    p.vx = directionX * 0.01f * (rand() % 50 + 50) / 100.0f; // 0.005 to 0.01
+//    p.vy = -0.04f - (rand() % 100) / 2500.0f; // 向下速度 (比之前更快)
+//    p.vz = directionZ * 0.01f * (rand() % 50 + 50) / 100.0f; // 0.005 to 0.01
+//
+//    // 加速度 (微弱重力)
+//    p.ax = 0.0f;
+//    p.ay = -0.003f;
+//    p.az = 0.0f;
+//
+//    // 颜色 (暖白色)
+//    p.r = 1.0f;
+//    p.g = 1.0f;
+//    p.b = 0.85f + (rand() % 30) / 100.0f; // 带点黄色 
+//    // 透明度和大小
+//    p.a = 0.4f + (rand() % 60) / 100.0f; // 0.4 to 1.0
+//    p.size = 1.2f + (rand() % 50) / 10.0f; // 1.5 to 6.5
+//
+//    // 生命周期 (5-15秒)
+//    p.maxLife = 2.0f + (rand() % 1000) / 100.0f;
+//    p.lifetime = p.maxLife;
+//    p.active = true;
+//}
+
+
+void BulkLight::UpdateDustParticles(float deltaTime) {
+    float timeSpeed = m_orbitalTime * 2.0f; // 时间变量
+    for (int i = 0; i < m_numDustParticles; ++i) {
+        DustParticle& p = m_dustParticles[i];
+        if (!p.active) continue;
+
+        float uniqueOffset = i * 0.1f;
+
+        // X轴扰动: 叠加两个不同频率的正弦波，模拟复杂气流
+        float noiseX = sin(p.y * 1.5f + timeSpeed + uniqueOffset) * 0.5f
+            + sin(p.y * 5.0f + timeSpeed * 2.0f) * 0.2f;
+
+        // Z轴扰动: 使用 Cos，相位错开
+        float noiseZ = cos(p.y * 1.2f + timeSpeed + uniqueOffset) * 0.5f;
+
+        // 将扰动施加到位置 (不再使用加速度累积，这样控制更稳定)
+        // 0.3f 是扰动强度系数
+        p.x += noiseX * 0.3f * deltaTime;
+        p.z += noiseZ * 0.3f * deltaTime;
+
+        p.x += p.vx * deltaTime;
+        p.y += p.vy * deltaTime;
+        p.z += p.vz * deltaTime;
+
+        // 减少生命
+        p.lifetime -= deltaTime;
+
+        // 检查是否死亡或跑出范围
+        // 扩大一点边界检查，因为现在粒子会左右飘
+        if (p.lifetime <= 0.0f || p.y < -7.0f || abs(p.x) > 10.0f || abs(p.z) > 10.0f) {
+            ResetDustParticle(i);
+        }
+    }
+}
+
+void BulkLight::DrawDustParticles() {
+    // 保存OpenGL状态
+    glPushAttrib(GL_ENABLE_BIT | GL_POINT_BIT | GL_COLOR_BUFFER_BIT);
+    glDisable(GL_LIGHTING);
+    glDisable(GL_TEXTURE_2D);
+
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE); // 加性混合，增强光效
+    glDepthMask(GL_FALSE);
+
+
+    // 启用点平滑
+    glEnable(GL_POINT_SMOOTH);
+    glHint(GL_POINT_SMOOTH_HINT, GL_NICEST);
+
+    // 从相机位置获取视图矩阵，用于计算粒子朝向
+    GLfloat modelview[16];
+    glGetFloatv(GL_MODELVIEW_MATRIX, modelview);
+
+    glBegin(GL_POINTS);
+    for (int i = 0; i < m_numDustParticles; ++i) {
+        DustParticle& p = m_dustParticles[i];
+        if (!p.active) continue;
+
+        // 仅渲染在摄像机前方的粒子
+        if (p.z > -2.0f) { // 根据场景调整这个值
+            // 透明度随生命周期衰减
+            float alpha = p.a * (p.lifetime / p.maxLife) * m_lightExposure *1.5f;
+            alpha = min(1.0f, alpha); // 限制最大alpha值
+
+            // 颜色强度随高度衰减 (更接近光源更亮)
+            float heightFactor = 1.0f - (m_lightHeight - p.y) / (m_lightHeight + 1.0f);
+            heightFactor = max(0.3f, min(1.0f, heightFactor * 1.8f));
+
+            // 添加基于视角的亮度增强
+            float cameraDist = sqrt(p.x * p.x + (p.y - 3.0f) * (p.y - 3.0f) + (p.z - 8.0f) * (p.z - 8.0f));
+            float viewFactor = 1.0f / (1.0f + cameraDist * 0.2f);
+
+            glColor4f(
+                p.r * heightFactor * viewFactor,
+                p.g * heightFactor * viewFactor,
+                p.b * heightFactor * viewFactor,
+                alpha
+            );
+            // 设置点大小 (随距离衰减)
+            float baseSize = p.size * (0.7f + (5.0f - abs(p.y - m_lightHeight)) * 0.15f);
+            float distSize = baseSize * (1.0f / (1.0f + cameraDist * 0.1f));
+            glPointSize(min(12.0f, max(0.5f, distSize)));
+
+            glVertex3f(p.x, p.y, p.z);
+        }
+    }
+    glEnd();
+
+    // 恢复OpenGL状态
+    glDepthMask(GL_TRUE);
+    glPopAttrib();
+}
+
+void BulkLight::InitParticleTexture() {
+    const int size = 64;
+    GLubyte image[size][size][4]; // RGBA
+
+    for (int i = 0; i < size; i++) {
+        for (int j = 0; j < size; j++) {
+            // 计算距离中心的距离 (0.0 到 1.0)
+            float x = (float)i - (size / 2.0f);
+            float y = (float)j - (size / 2.0f);
+            float dist = sqrt(x * x + y * y) / (size / 2.0f);
+
+            // 颜色始终为白色
+            GLubyte color = 255;
+
+            // Alpha通道基于距离衰减 (模拟柔和的光点/烟雾)
+            float alpha = 0.0f;
+            if (dist < 1.0f) {
+                // 简单的径向渐变：中心亮，边缘透明
+                alpha = (cos(dist * 3.14159f) + 1.0f) * 0.5f;
+                // 指数增强核心亮度
+                alpha = pow(alpha, 1.5f);
+            }
+
+            image[i][j][0] = color;
+            image[i][j][1] = color;
+            image[i][j][2] = color;
+            image[i][j][3] = (GLubyte)(alpha * 255);
+        }
+    }
+    glGenTextures(1, &m_particleTex);
+    glBindTexture(GL_TEXTURE_2D, m_particleTex);
+    // 线性过滤，保证缩放平滑
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, size, size, 0, GL_RGBA, GL_UNSIGNED_BYTE, image);
+}
+
+void BulkLight::InitTexture() {
+    const int texWidth = 256; // 纹理的宽度，256个像素点足以形成平滑渐变
+    GLubyte texture[texWidth][3];
+
+    // 定义起始颜色: 绛蓝色 (一个深的、略带紫的蓝色)
+    float startColor[3] = { 0.1f, 0.05f, 0.3f };
+
+    // 定义结束颜色: 淡黄色
+    float endColor[3] = { 1.0f, 1.0f, 0.8f };
+
+    for (int i = 0; i < texWidth; ++i) {
+        // 将纹理内的位置归一化到 [0, 1] 区间
+        float t = i / (float)(texWidth - 1);
+
+        float r, g, b;
+
+        // 我们将纹理一分为二：
+        // 前半部分 (t <= 0.5) 将用于球体的背光面。
+        // 后半部分 (t > 0.5) 将用于球体的受光面。
+        if (t <= 0.5f) {
+            // 在背光区域，始终使用纯粹的“绛蓝色”。
+            r = startColor[0];
+            g = startColor[1];
+            b = startColor[2];
+        }
+        else {
+            // 在受光区域，创建一个从绛蓝到淡黄的渐变。
+            // 首先，将 t 的范围从 [0.5, 1.0] 重新映射到 [0, 1] 以便插值。
+            float local_t = (t - 0.5f) * 2.0f;
+
+            // 在起始色和结束色之间进行线性插值。
+            r = (1.0f - local_t) * startColor[0] + local_t * endColor[0];
+            g = (1.0f - local_t) * startColor[1] + local_t * endColor[1];
+            b = (1.0f - local_t) * startColor[2] + local_t * endColor[2];
+        }
+
+        // 将浮点颜色值转换为GLubyte
+        texture[i][0] = (GLubyte)(r * 255.0f);
+        texture[i][1] = (GLubyte)(g * 255.0f);
+        texture[i][2] = (GLubyte)(b * 255.0f);
+    }
+
+    // --- 下面的OpenGL纹理设置代码保持不变 ---
+    glGenTextures(1, &m_colorRampTex);
+    glBindTexture(GL_TEXTURE_1D, m_colorRampTex);
+    glTexParameteri(GL_TEXTURE_1D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_1D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_1D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexImage1D(GL_TEXTURE_1D, 0, GL_RGB, texWidth, 0, GL_RGB, GL_UNSIGNED_BYTE, texture);
+}
+
+
+
+
+
+void BulkLight::init(int Width, int Height)  {
+    glViewport(0, 0, Width, Height);
+
+    // 投影矩阵
+    glMatrixMode(GL_PROJECTION);
+    glLoadIdentity();
+    gluPerspective(45.0f, (GLfloat)Width / (GLfloat)Height, 0.1f, 100.0f);
+
+    // 模型视图矩阵
+    glMatrixMode(GL_MODELVIEW);
+    glLoadIdentity();
+
+    // OpenGL状态设置
+    glEnable(GL_DEPTH_TEST);
+    glDisable(GL_CULL_FACE); // 禁用背面剔除，确保所有墙面可见
+    glEnable(GL_LIGHTING);
+    glEnable(GL_LIGHT0);
+    glEnable(GL_COLOR_MATERIAL);
+    glEnable(GL_NORMALIZE);
+
+    // 光源属性
+    glLightfv(GL_LIGHT0, GL_DIFFUSE, diffuseLight);
+    glLightfv(GL_LIGHT0, GL_SPECULAR, specularLight);
+
+    // 混合设置 (用于体积光)
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+
+    InitTexture();
+
+    // 初始化尘埃粒子系统
+    InitDustParticles(m_lightSamples);
+    InitParticleTexture();//初始化粒子纹理
+}
+
+void BulkLight::drawQuads() {
+    // 关闭混合，准备渲染不透明墙壁
+    glDisable(GL_BLEND);
+    glEnable(GL_DEPTH_TEST);
+    glEnable(GL_LIGHTING);
+
+    // 底面 (y = -1.5) - 米白
+    glBegin(GL_QUADS);
+    glNormal3f(0.0f, 1.0f, 0.0f);
+    glColor3f(0.412f,0.412f,0.412f); // 米白
+    glVertex3f(-2.5f, -1.5f, 2.5f);
+    glVertex3f(2.5f, -1.5f, 2.5f);
+    glVertex3f(2.5f, -1.5f, -2.5f);
+    glVertex3f(-2.5f, -1.5f, -2.5f);
+    glEnd();
+
+    // 左侧面 (x = -2.5) - 深紫色
+    glBegin(GL_QUADS);
+    glNormal3f(1.0f, 0.0f, 0.0f);
+    glColor3f(0.08f, 0.05f, 0.12f); // 深紫色
+    glVertex3f(-2.5f, -1.5f, -2.5f);
+    glVertex3f(-2.5f, -1.5f, 2.5f);
+    glVertex3f(-2.5f, 1.5f, 2.5f);
+    glVertex3f(-2.5f, 1.5f, -2.5f);
+    glEnd();
+    // 右侧面 (x = 2.5) - 深紫色
+    glBegin(GL_QUADS);
+    glNormal3f(-1.0f, 0.0f, 0.0f);
+    glColor3f(0.08f, 0.05f, 0.12f); // 深紫色
+    glVertex3f(2.5f, -1.5f, 2.5f);
+    glVertex3f(2.5f, -1.5f, -2.5f);
+    glVertex3f(2.5f, 1.5f, -2.5f);
+    glVertex3f(2.5f, 1.5f, 2.5f);
+    glEnd();
+
+    // 背景面 (z = -2.5) - 最深的蓝色 (增强对比度)
+    glBegin(GL_QUADS);
+    glNormal3f(0.0f, 0.0f, 1.0f);
+    glColor3f(0.02f, 0.02f, 0.08f); // 几乎黑色，带蓝色色调
+    glVertex3f(-2.5f, -1.5f, -2.5f);
+    glVertex3f(2.5f, -1.5f, -2.5f);
+    glVertex3f(2.5f, 1.5f, -2.5f);
+    glVertex3f(-2.5f, 1.5f, -2.5f);
+    glEnd();
+}
+
+void BulkLight::drawSphere() {
+    //glColor3f(0.8f, 0.8f, 1.0f); 
+    //glPushMatrix();
+    //glTranslatef(0.0f, 0.0f, 0.0f); // 球体在原点
+    //gluSphere(m_quadric, 1.0f, 32, 32); // 半径1.0
+    //glPopMatrix();
+
+     // 1. 获取从球体中心(0,0,0)指向光源的单位向量
+    float lightDir[3];
+    lightDir[0] = m_lightPosition[0];
+    lightDir[1] = m_lightPosition[1];
+    lightDir[2] = m_lightPosition[2];
+
+    float len = sqrt(lightDir[0] * lightDir[0] + lightDir[1] * lightDir[1] + lightDir[2] * lightDir[2]);
+    if (len > 0.001f) {
+        lightDir[0] /= len;
+        lightDir[1] /= len;
+        lightDir[2] /= len;
+    }
+
+    // 2. 动态定义纹理坐标生成的平面方程
+    // 目标：纹理坐标 s = 0.5 * (顶点法线 • 光源方向) + 0.5
+    // 这会将点积结果从[-1, 1]范围映射到纹理坐标的[0, 1]范围。
+    // 明暗交界线处(点积=0)的s坐标正好是0.5，完美对应我们纹理的分割点。
+    GLfloat plane[] = {
+        0.5f * lightDir[0],  // x系数
+        0.5f * lightDir[1],  // y系数
+        0.5f * lightDir[2],  // z系数
+        0.5f                 // 常量偏移
+    };
+
+    // 3. 设置OpenGL状态
+    glEnable(GL_TEXTURE_1D);
+    glBindTexture(GL_TEXTURE_1D, m_colorRampTex);
+    glEnable(GL_TEXTURE_GEN_S);
+
+    // 使用OBJECT_LINEAR，因为我们的平面方程是基于物体自身坐标系的
+    glTexGeni(GL_S, GL_TEXTURE_GEN_MODE, GL_OBJECT_LINEAR);
+    glTexGenfv(GL_S, GL_OBJECT_PLANE, plane);
+
+    // MODULATE模式会把我们的彩色渐变和OpenGL计算出的光影（明暗）叠乘
+    glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
+
+    // 设置基础颜色为白色，以确保光影的纯粹性
+    glColor3f(1.0f, 1.0f, 1.0f);
+
+    // 4. 绘制球体
+    glPushMatrix();
+    glTranslatef(0.0f, 0.0f, 0.0f);
+    gluSphere(m_quadric, 1.0f, 32, 32);
+    glPopMatrix();
+
+    // 5. 清理状态，避免影响其他物体渲染
+    glDisable(GL_TEXTURE_GEN_S);
+    glDisable(GL_TEXTURE_1D);
+}
+
+void BulkLight::Keyboardcontrol() {
+    // 旋转控制
+    if (GetAsyncKeyState(VK_LEFT) & 0x8000) m_Angle -= 1.0f;
+    if (GetAsyncKeyState(VK_RIGHT) & 0x8000) m_Angle += 1.0f;
+
+    // 光源高度控制 
+    if (GetAsyncKeyState('W') & 0x8000) m_lightHeight = min(10.0f, m_lightHeight + 0.1f);
+    if (GetAsyncKeyState('S') & 0x8000) m_lightHeight = max(2.0f, m_lightHeight - 0.1f);
+
+    //// 体积光参数调整
+    //if (GetAsyncKeyState('Q') & 0x8000) m_lightSamples = max(16, m_lightSamples - 4);
+    //if (GetAsyncKeyState('E') & 0x8000) m_lightSamples = min(128, m_lightSamples + 4);
+    //if (GetAsyncKeyState('A') & 0x8000) m_lightDecay = max(0.8f, m_lightDecay - 0.01f);
+    //if (GetAsyncKeyState('D') & 0x8000) m_lightDecay = min(0.99f, m_lightDecay + 0.01f);
+    //if (GetAsyncKeyState('Z') & 0x8000) m_lightExposure = max(0.1f, m_lightExposure - 0.01f);
+    //if (GetAsyncKeyState('C') & 0x8000) m_lightExposure = min(1.0f, m_lightExposure + 0.01f);
+
+    // 尘埃参数调整
+    if (GetAsyncKeyState('Q') & 0x8000) m_lightSamples = max(100, m_lightSamples - 50);
+    if (GetAsyncKeyState('E') & 0x8000) m_lightSamples = min(120000, m_lightSamples + 50);
+    /*if (GetAsyncKeyState('A') & 0x8000) m_lightDecay = max(0.7f, m_lightDecay - 0.01f);
+    if (GetAsyncKeyState('D') & 0x8000) m_lightDecay = min(0.99f, m_lightDecay + 0.01f);*/
+    if (GetAsyncKeyState('Z') & 0x8000) m_lightExposure = max(0.1f, m_lightExposure - 0.01f);
+    if (GetAsyncKeyState('C') & 0x8000) m_lightExposure = min(20.0f, m_lightExposure + 0.01f);
+
+    // 重新初始化粒子系统
+    if (GetAsyncKeyState('Q') & 0x8000 || GetAsyncKeyState('E') & 0x8000) {
+        InitDustParticles(m_lightSamples);
+    }
+
+}
+
+//void BulkLight::drawVolumetricLight() {
+//    // 1. 保存当前状态
+//    glPushAttrib(GL_ENABLE_BIT | GL_COLOR_BUFFER_BIT);
+//    glDisable(GL_LIGHTING);
+//    glDisable(GL_TEXTURE_2D);
+//    glDepthMask(GL_FALSE); // 不写入深度缓冲
+//
+//    // 2. 设置体积光颜色
+//    glColor4f(1.0f, 1.0f, 0.8f, 0.1f); // 暖白色，低alpha
+//
+//    // 3. 从光源向球体发射光线
+//    glBegin(GL_LINES);
+//    for (int i = 0; i < m_lightSamples; ++i) {
+//        // 随机偏移避免条纹
+//        float randX = (rand() % 100) / 100.0f - 0.5f;
+//        float randZ = (rand() % 100) / 100.0f - 0.5f;
+//
+//        // 光源位置
+//        glVertex3f(randX * 0.2f, m_lightHeight, randZ * 0.2f);
+//
+//        // 衰减计算: 距离越远alpha越小
+//        float t = i / (float)m_lightSamples;
+//        float alpha = m_lightExposure * pow(m_lightDecay, i);
+//        // 球体表面位置 (带随机偏移)
+//        glColor4f(1.0f, 1.0f, 0.8f, alpha);
+//        glVertex3f(randX * 1.5f, 0.0f, randZ * 1.5f);
+//    }
+//    glEnd();
+//
+//    // 4. 光源光晕
+//    glPointSize(15.0f);
+//    glBegin(GL_POINTS);
+//    glColor4f(1.0f, 1.0f, 0.9f, 0.8f);
+//    glVertex3f(0.0f, m_lightHeight, 0.0f);
+//    glEnd();
+//
+//    // 5. 恢复状态
+//    glDepthMask(GL_TRUE);
+//    glEnable(GL_LIGHTING);
+//    glPopAttrib();
+//}
+
+void BulkLight::MakeShadowMap(float points[16], float lightPos[4], float plane[4]) {
+    float dot;
+    dot = plane[0] * lightPos[0] +
+        plane[1] * lightPos[1] +
+        plane[2] * lightPos[2] +
+        plane[3] * lightPos[3];
+    points[0] = dot - lightPos[0] * plane[0];
+    points[4] = 0.0f - lightPos[0] * plane[1];
+    points[8] = 0.0f - lightPos[0] * plane[2];
+    points[12] = 0.0f - lightPos[0] * plane[3];
+
+    points[1] = 0.0f - lightPos[1] * plane[0];
+    points[5] = dot - lightPos[1] * plane[1];
+    points[9] = 0.0f - lightPos[1] * plane[2];
+    points[13] = 0.0f - lightPos[1] * plane[3];
+
+    points[2] = 0.0f - lightPos[2] * plane[0];
+    points[6] = 0.0f - lightPos[2] * plane[1];
+    points[10] = dot - lightPos[2] * plane[2];
+    points[14] = 0.0f - lightPos[2] * plane[3];
+
+    points[3] = 0.0f - lightPos[3] * plane[0];
+    points[7] = 0.0f - lightPos[3] * plane[1];
+    points[11] = 0.0f - lightPos[3] * plane[2];
+    points[15] = dot - lightPos[3] * plane[3];
+}
+
+void BulkLight::Render() {
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    glLoadIdentity();
+
+    // 相机位置 (从斜上方观察)
+    gluLookAt(0.0f, 3.0f, 8.0f,   // 眼睛位置 (提高Y，后移Z)
+        0.0f, 0.0f, 0.0f,   // 注视球体中心
+        0.0f, 1.0f, 0.0f);  // 上方向
+
+    // 全局旋转
+    glRotatef(m_Angle, 0.0f, 1.0f, 0.0f);
+
+    //// 设置光源位置 (在旋转后设置，保持在球体上方)
+    //glLightfv(GL_LIGHT0, GL_POSITION, lightPosition);
+    m_orbitalTime += m_orbitSpeed * 0.016f;
+    static float lightPos[] = { 0.0f, 0.0f, 0.0f, 1.0f };
+    lightPos[1] = m_lightHeight;
+    m_lightPosition[0] = m_orbitRadius * cos(m_orbitalTime);
+    m_lightPosition[1] = m_orbitHeight;
+    m_lightPosition[2] = m_orbitRadius * sin(m_orbitalTime);
+
+    // 设置OpenGL光源
+    float finalLightPos[] = { m_lightPosition[0], m_lightPosition[1], m_lightPosition[2], 1.0f };
+    glLightfv(GL_LIGHT0, GL_POSITION, lightPos);
+
+    // 1. 首先渲染不透明物体 (墙壁、球体)
+    glEnable(GL_DEPTH_TEST);
+    glDepthMask(GL_TRUE); // 允许写入深度缓冲
+
+    drawQuads();           // 四个面片 (不透明)
+   
+
+    glPushMatrix();
+    float floorPlane[] = { 0.0f, 1.0f, 0.0f, 1.5f };
+    float shadowMatrix[16];
+    MakeShadowMap(shadowMatrix, finalLightPos, floorPlane);
+    glDisable(GL_LIGHTING);       // 阴影不需要光照
+    glDisable(GL_TEXTURE_2D);     // 阴影没有纹理
+    glDisable(GL_TEXTURE_1D);     // 禁用刚才的球体纹理
+    glDisable(GL_TEXTURE_GEN_S);  // 禁用纹理生成
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA); //以此实现半透明
+    glColor4f(0.0f, 0.0f, 0.0f, 1.0f); // 50%透明度的黑色
+    glEnable(GL_POLYGON_OFFSET_FILL);
+    glPolygonOffset(-1.0f, -1.0f); // 把阴影往镜头前拉一点
+
+    // E. 应用投影矩阵并绘制物体
+    glMultMatrixf(shadowMatrix);
+    glPushMatrix();
+    gluSphere(m_quadric, 1.0f, 32, 16);
+    glPopMatrix();
+    glDisable(GL_POLYGON_OFFSET_FILL);
+    glEnable(GL_LIGHTING);
+    glPopMatrix();
+
+    glPushMatrix();
+    glTranslatef(0.0f, -0.3f, 0.0f);
+    drawSphere();          // 球体 (不透明)
+    glPopMatrix();
+
+    // ------------------- 自动化光源动画块 -------------------
+
+    // b. 使用三角函数计算光源在圆形轨道上的当前位置
+    m_lightPosition[0] = m_orbitRadius * cos(m_orbitalTime);
+    m_lightPosition[1] = m_orbitHeight; // 高度保持不变
+    m_lightPosition[2] = m_orbitRadius * sin(m_orbitalTime);
+
+
+    glPushMatrix(); // 保存当前矩阵
+
+    // c. 将坐标系移动到光源的新位置
+    glTranslatef(m_lightPosition[0], m_lightPosition[1], m_lightPosition[2]);
+
+    // d. 自动计算旋转，使光锥 (-Y轴) 指向原点 (0,0,0)
+    {
+        // 我们光锥的初始方向是沿着局部坐标系的 -Y 轴
+        float initialDir[] = { 0.0f, -1.0f, 0.0f };
+
+        // 我们想要光锥指向的目标方向 (从光源位置指向世界原点)
+        float targetDir[] = { -m_lightPosition[0], -m_lightPosition[1], -m_lightPosition[2] };
+
+        // 归一化目标方向向量
+        float len = sqrt(targetDir[0] * targetDir[0] + targetDir[1] * targetDir[1] + targetDir[2] * targetDir[2]);
+        if (len > 0.001f) {
+            targetDir[0] /= len;
+            targetDir[1] /= len;
+            targetDir[2] /= len;
+        }
+
+        // 使用向量叉乘计算旋转轴
+        float rotAxis[] = {
+            initialDir[1] * targetDir[2] - initialDir[2] * targetDir[1],
+            initialDir[2] * targetDir[0] - initialDir[0] * targetDir[2],
+            initialDir[0] * targetDir[1] - initialDir[1] * targetDir[0]
+        };
+
+        // 使用向量点乘计算旋转角度
+        float dotProduct = initialDir[0] * targetDir[0] + initialDir[1] * targetDir[1] + initialDir[2] * targetDir[2];
+        float rotAngleRad = acos(dotProduct);
+        float rotAngleDeg = rotAngleRad * 180.0f / 3.14159265f;
+
+        // 应用计算出的轴-角旋转
+        if (fabs(rotAxis[0]) > 0.001 || fabs(rotAxis[1]) > 0.001 || fabs(rotAxis[2]) > 0.001) {
+            glRotatef(rotAngleDeg, rotAxis[0], rotAxis[1], rotAxis[2]);
+        }
+    }
+
+    // e. 之后的所有渲染都会在这个自动定位和定向的坐标系中进行
+    float localLightPos[] = { 0.0f, 0.0f, 0.0f, 1.0f };
+    glLightfv(GL_LIGHT0, GL_POSITION, localLightPos);
+
+    // 绘制光源指示球
+    glDisable(GL_LIGHTING);
+    glColor3f(1.0f, 1.0f, 0.0f);
+    gluSphere(m_quadric, 0.2f, 16, 16);
+    glEnable(GL_LIGHTING);
+
+    // 绘制跟随光源的粒子系统
+    UpdateDustParticles(0.016f);
+    DrawDustParticles();
+
+    glPopMatrix(); // 恢复矩阵
+    // --------------------------- 动画块结束 ---------------------------
+
+    glDepthMask(GL_TRUE);
+}
