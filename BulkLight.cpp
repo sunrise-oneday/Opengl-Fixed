@@ -104,7 +104,7 @@ BulkLight::BulkLight() {
 
 }
 BulkLight::~BulkLight() {
-	CleanUp();
+    CleanUp();
 
     // 清理粒子系统
     if (m_dustParticles) {
@@ -136,7 +136,7 @@ void BulkLight::InitDustParticles(int numParticles) {
     }
 }
 
- //重置单个粒子
+//重置单个粒子
 void BulkLight::ResetDustParticle(int index) {
     DustParticle& p = m_dustParticles[index];
 
@@ -187,67 +187,8 @@ void BulkLight::ResetDustParticle(int index) {
     p.lifetime = p.maxLife;
     p.active = true;
 }
-
-//void BulkLight::ResetDustParticle(int index) {
-//    DustParticle& p = m_dustParticles[index];
-//
-//    // 生成位置在球体上方 (球体半径1.0，所以y=1.2到2.0之间)
-//    float baseHeight = 1.1f; // 球体顶部上方0.1单位
-//    float heightRange = 1.5f; // 向上延伸1.5单位
-//
-//    // 从光源到球体上方的锥形区域内生成粒子
-//    float coneHeight = m_lightHeight - baseHeight;
-//    float coneRadius = 1.2f; // 光束底部半径
-//
-//    // 随机高度 (从球体上方到光源之间)
-//    float heightRatio = (rand() % 100) / 100.0f;
-//    p.y = baseHeight + heightRatio * (m_lightHeight - baseHeight - 0.3f); // 留点空间给光源
-//
-//    // 随机角度
-//    float angle = (rand() % 1000) / 1000.0f * 3.14159265f * 2.0f;
-//
-//    // 随机半径 (锥形分布，越靠近光源半径越大)
-//    float radiusRatio = (p.y - baseHeight) / (m_lightHeight - baseHeight);
-//    float maxRadius = coneRadius * radiusRatio;
-//    float radius = maxRadius * (rand() % 100) / 100.0f;
-//
-//    p.x = cos(angle) * radius;
-//    p.z = sin(angle) * radius;
-//
-//    // 随机初始速度 (从光源方向发散)
-//    float directionX = p.x / max(0.1f, radius); // 归一化方向
-//    float directionZ = p.z / max(0.1f, radius);
-//
-//    // 速度向量指向远离光源中心的方向
-//    p.vx = directionX * 0.01f * (rand() % 50 + 50) / 100.0f; // 0.005 to 0.01
-//    p.vy = -0.04f - (rand() % 100) / 2500.0f; // 向下速度 (比之前更快)
-//    p.vz = directionZ * 0.01f * (rand() % 50 + 50) / 100.0f; // 0.005 to 0.01
-//
-//    // 加速度 (微弱重力)
-//    p.ax = 0.0f;
-//    p.ay = -0.003f;
-//    p.az = 0.0f;
-//
-//    // 颜色 (暖白色)
-//    p.r = 1.0f;
-//    p.g = 1.0f;
-//    p.b = 0.85f + (rand() % 30) / 100.0f; // 带点黄色 
-//    // 透明度和大小
-//    p.a = 0.4f + (rand() % 60) / 100.0f; // 0.4 to 1.0
-//    p.size = 1.2f + (rand() % 50) / 10.0f; // 1.5 to 6.5
-//
-//    // 生命周期 (5-15秒)
-//    p.maxLife = 2.0f + (rand() % 1000) / 100.0f;
-//    p.lifetime = p.maxLife;
-//    p.active = true;
-//}
-
-
 void BulkLight::UpdateDustParticles(float deltaTime) {
     float timeVal = m_orbitalTime;
-    float distToSphereCenter = sqrt(m_lightPosition[0] * m_lightPosition[0] +
-        m_lightPosition[1] * m_lightPosition[1] +
-        m_lightPosition[2] * m_lightPosition[2]);
 
     for (int i = 0; i < m_numDustParticles; ++i) {
         DustParticle& p = m_dustParticles[i];
@@ -280,29 +221,8 @@ void BulkLight::UpdateDustParticles(float deltaTime) {
         float maxRadius = 0.5f + depth * 0.4f; // 锥体张角控制
         float distSq = p.x * p.x + p.z * p.z;
 
-        float sphereLocalY = -distToSphereCenter;
-
-        // 计算粒子到球心的距离
-        float dx = p.x - 0.0f;
-        float dy = p.y - sphereLocalY;
-        float dz = p.z - 0.0f;
-        float distSquare = dx * dx + dy * dy + dz * dz;
-
-        // 1. 如果粒子进入了球体内部，杀死它
-        if (distSquare < 1.0f * 1.0f) { // 1.0f 是球体半径
-            p.lifetime = -1.0f; // 立即死亡
-            continue;
-        }
-
-        // 2.如果粒子在球体后面 (Shadow Volume)，杀死它
-        // 简单判断：如果在球体下方且X/Z范围在阴影内
-        if (p.y < sphereLocalY && (p.x * p.x + p.z * p.z) < 0.8f) {
-            p.lifetime -= deltaTime * 10.0f; // 快速消散
-        }
-
-
         // 如果飘出了光锥，通过减少寿命让它快速消失，而不是生硬地重置
-        if (distSquare > maxRadius * maxRadius) {
+        if (distSq > maxRadius * maxRadius) {
             p.lifetime -= deltaTime * 5.0f; // 快速死亡
         }
         else {
@@ -331,55 +251,43 @@ void BulkLight::DrawDustParticles() {
     // 获取摄像机向量用于广告牌计算
     float modelview[16];
     glGetFloatv(GL_MODELVIEW_MATRIX, modelview);
-    // 提取摄像机的 Right 向量 (矩阵的第一列)
-    float rightX = modelview[0];
-    float rightY = modelview[4];
-    float rightZ = modelview[8];
-
-    // 定义光的方向向量 (在局部空间中，光是沿着 -Y 轴发射的)
-    // 我们希望粒子沿 Y 轴拉长
-    float beamAxisX = 0.0f;
-    float beamAxisY = 1.0f;
-    float beamAxisZ = 0.0f;
+    float rightX = modelview[0]; float rightY = modelview[1]; float rightZ = modelview[2];
+    float upX = modelview[4];    float upY = modelview[5];    float upZ = modelview[6];
 
     glBegin(GL_QUADS);
     for (int i = 0; i < m_numDustParticles; ++i) {
         DustParticle& p = m_dustParticles[i];
         if (!p.active) continue;
 
-        // --- 视觉改进 1: 距离衰减 ---
-       // 离光源越远(y越小)，透明度越低
-        float distFactor = 1.0f - (abs(p.y) / 8.0f);
-        if (distFactor < 0) distFactor = 0;
+        // --- 视觉调整核心 ---
 
-        float alpha = p.a * (p.lifetime / p.maxLife) * m_lightExposure * distFactor * 0.015f; // 降低整体Alpha
-        glColor4f(1.0f, 0.98f, 0.9f, alpha);
+        // 1. 极其微弱的透明度：靠数量取胜
+        // 单个粒子几乎不可见，只有叠在一起才亮
+        float baseAlpha = 0.04f; // 从之前的 0.3 降到 0.04
 
-        // --- 视觉改进 2: 拉伸粒子 ---
-        // 宽度 (W) 保持原来的 size，受 right 向量控制，保证总是面朝相机左右
-        // 高度 (H) 不受相机影响，固定沿着光束方向 (Y轴)
+        // 2. 根据生命周期淡入淡出，避免粒子突然消失造成的闪烁
+        float fade = 1.0f;
+        if (p.lifetime < 0.5f) fade = p.lifetime / 0.5f;
+        if (p.lifetime > (p.maxLife - 0.5f)) fade = (p.maxLife - p.lifetime) / 0.5f;
 
-        float W = p.size * 2.5f;   // 宽度变大 8-10 倍！让它们横向重叠
-        float H = p.size * 4.0f;   // 高度也适当拉长，保持光束感
+        float alpha = baseAlpha * fade * m_lightExposure;
 
-        // 计算四个顶点
-        // 这里的逻辑是：左右偏移使用摄像机的Right向量，上下偏移直接使用局部Y轴
+        // 3. 颜色偏暖黄，模拟阳光
+        glColor4f(1.0f, 0.95f, 0.8f, alpha);
 
-        // 左上
-        glTexCoord2f(0.0f, 0.0f);
-        glVertex3f(p.x - rightX * W, p.y + H, p.z - rightZ * W);
+        // 4. 粒子尺寸：必须很大！
+        // 大粒子重叠才能形成“体积”感，而不是“点”感
+        // 增加一点随机性，避免看起来太均匀
+        float size = p.size * 0.4f; // 这里的系数根据你的场景单位可能需要微调，试着改大
 
-        // 左下
-        glTexCoord2f(0.0f, 1.0f);
-        glVertex3f(p.x - rightX * W, p.y - H, p.z - rightZ * W);
+        // 广告牌绘制
+        float rX = rightX * size; float rY = rightY * size; float rZ = rightZ * size;
+        float uX = upX * size;    float uY = upY * size;    float uZ = upZ * size;
 
-        // 右下
-        glTexCoord2f(1.0f, 1.0f);
-        glVertex3f(p.x + rightX * W, p.y - H, p.z + rightZ * W);
-
-        // 右上
-        glTexCoord2f(1.0f, 0.0f);
-        glVertex3f(p.x + rightX * W, p.y + H, p.z + rightZ * W);
+        glTexCoord2f(1.0f, 0.0f); glVertex3f(p.x + rX + uX, p.y + rY + uY, p.z + rZ + uZ);
+        glTexCoord2f(1.0f, 1.0f); glVertex3f(p.x + rX - uX, p.y + rY - uY, p.z + rZ - uZ);
+        glTexCoord2f(0.0f, 1.0f); glVertex3f(p.x - rX - uX, p.y - rY - uY, p.z - rZ - uZ);
+        glTexCoord2f(0.0f, 0.0f); glVertex3f(p.x - rX + uX, p.y - rY + uY, p.z - rZ + uZ);
     }
     glEnd();
 
@@ -403,9 +311,9 @@ void BulkLight::InitParticleTexture() {
             float alpha = 0.0f;
 
             if (dist < 1.0f) {
-                alpha = 1.0f - dist; // 简单的线性衰减，有时候融合效果更好
-                if (alpha < 0) alpha = 0;
-                alpha = pow(alpha, 2.0f); 
+                // 使用高斯函数 (Gaussian) 生成极致柔和的衰减
+                // exp(-dist * dist * 4.0f) 会生成一个漂亮的钟形曲线
+                alpha = exp(-dist * dist * 10.0f);
 
                 // 强制边缘归零，防止出现方形边缘
                 if (alpha < 0.01f) alpha = 0.0f;
@@ -483,7 +391,7 @@ void BulkLight::InitTexture() {
 
 
 
-void BulkLight::init(int Width, int Height)  {
+void BulkLight::init(int Width, int Height) {
     glViewport(0, 0, Width, Height);
 
     // 投影矩阵
@@ -527,7 +435,7 @@ void BulkLight::drawQuads() {
     // 底面 (y = -1.5) - 米白
     glBegin(GL_QUADS);
     glNormal3f(0.0f, 1.0f, 0.0f);
-    glColor3f(0.412f,0.412f,0.412f); // 米白
+    glColor3f(0.412f, 0.412f, 0.412f); // 米白
     glVertex3f(-2.5f, -1.5f, 2.5f);
     glVertex3f(2.5f, -1.5f, 2.5f);
     glVertex3f(2.5f, -1.5f, -2.5f);
@@ -712,7 +620,7 @@ void BulkLight::Render() {
     glDepthMask(GL_TRUE); // 允许写入深度缓冲
 
     drawQuads();           // 四个面片 (不透明)
-   
+
 
     glPushMatrix();
     float floorPlane[] = { 0.0f, 1.0f, 0.0f, 1.5f };
