@@ -60,6 +60,23 @@ public:
 
     // GLU二次曲面对象 (关键修复!)
     GLUquadricObj* m_quadric;
+
+
+protected:
+    GLuint m_skyboxTex;
+    GLuint m_groundTex;
+
+    // 通用加载函数：filename是文件名，wrapMode决定是平铺(GL_REPEAT)还是拉伸(GL_CLAMP)
+    GLuint LoadTexture(const char* filename, GLint wrapMode);
+
+    void InitSkyboxTexture();
+    void InitGroundTexture();
+    void DrawSkybox(float size);
+    void DrawGround(float size);
+
+
+
+
 private:
     DustParticle* m_dustParticles;
     GLuint m_colorRampTex; // <<< 新增：为颜色渐变纹理添加ID

@@ -2,6 +2,8 @@
 #if !defined(AFX_STDAFX_H__A9DB83DB_A9FD_11D0_BFD1_444553540000__INCLUDED_)
 #define AFX_STDAFX_H__A9DB83DB_A9FD_11D0_BFD1_444553540000__INCLUDED_
 
+#define STB_IMAGE_IMPLEMENTATION // 让库生效，必须加这行
+
 // 1. 先定义关键宏
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
@@ -12,6 +14,7 @@
 #include <math.h>
 #include <assert.h>
 #include <algorithm>
+#include"stb_image.h"
 
 // 3. 显式处理 exit 声明冲突
 #ifdef _MSC_VER
@@ -513,6 +516,8 @@ void BulkLight::init(int Width, int Height)  {
 
     InitTexture();
 
+    InitSkyboxTexture();
+
     // 初始化尘埃粒子系统
     InitDustParticles(m_lightSamples);
     InitParticleTexture();//初始化粒子纹理
@@ -694,6 +699,8 @@ void BulkLight::Render() {
     // 全局旋转
     glRotatef(m_Angle, 0.0f, 1.0f, 0.0f);
 
+    DrawSkybox(80.0f);
+
     //// 设置光源位置 (在旋转后设置，保持在球体上方)
     //glLightfv(GL_LIGHT0, GL_POSITION, lightPosition);
     m_orbitalTime += m_orbitSpeed * 0.016f;
@@ -711,7 +718,8 @@ void BulkLight::Render() {
     glEnable(GL_DEPTH_TEST);
     glDepthMask(GL_TRUE); // 允许写入深度缓冲
 
-    drawQuads();           // 四个面片 (不透明)
+    //DrawGround(50.0f);
+    //drawQuads();           // 四个面片 (不透明)
    
 
     glPushMatrix();
@@ -808,3 +816,127 @@ void BulkLight::Render() {
 
     glDepthMask(GL_TRUE);
 }
+
+GLuint BulkLight::LoadTexture(const char* filename, GLint wrapMode) {
+    GLuint textureID = 0;
+    int width, height, nrChannels;
+
+    // 翻转Y轴，因为OpenGL纹理坐标原点在左下角，而图片通常在左上角
+    stbi_set_flip_vertically_on_load(true);
+
+    // 加载图片
+    unsigned char* data = stbi_load(filename, &width, &height, &nrChannels, 0);
+
+    if (data) {
+        glGenTextures(1, &textureID);
+        glBindTexture(GL_TEXTURE_2D, textureID);
+
+        // 判断图片格式 (jpg通常是RGB，png通常是RGBA)
+        GLenum format = GL_RGB;
+        if (nrChannels == 4) format = GL_RGBA;
+        else if (nrChannels == 3) format = GL_RGB;
+
+        // 上传纹理数据
+        glTexImage2D(GL_TEXTURE_2D, 0, format, width, height, 0, format, GL_UNSIGNED_BYTE, data);
+
+        // 设置纹理参数
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, wrapMode);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, wrapMode);
+        // 使用双线性过滤，防止马赛克
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+
+        // 释放内存
+        stbi_image_free(data);
+        printf("Texture loaded: %s\n", filename);
+    }
+    else {
+        printf("Failed to load texture: %s\n", filename);
+    }
+
+    return textureID;
+}
+void BulkLight::InitSkyboxTexture() {
+  
+    m_skyboxTex = LoadTexture("QD.png", GL_CLAMP_TO_EDGE);
+
+    if (m_skyboxTex == 0) {
+        // 如果加载失败（比如没找到文件），这里可以加一个备用的纯色生成逻辑，或者直接崩溃
+        printf("Error: skybox.jpg not found!\n");
+    }
+}
+
+//void BulkLight::InitGroundTexture() {
+//    m_groundTex = LoadTexture("DD.jpg", GL_REPEAT);
+//}
+void BulkLight::DrawSkybox(float size) {
+    if (m_skyboxTex == 0) return; // 如果纹理没加载成功就不画
+
+    glPushMatrix();
+    // 确保天空盒以摄像机位置（或者世界原点）为中心
+    // 这里我们简单地以原点为中心画一个大盒子
+
+    glDisable(GL_LIGHTING);   // 天空不发光也不受光
+    glDepthMask(GL_FALSE);    // 关闭深度写入，确保天空永远在最后面
+    glEnable(GL_TEXTURE_2D);
+    glBindTexture(GL_TEXTURE_2D, m_skyboxTex);
+    glColor3f(1.0f, 1.0f, 1.0f); // 纯白，保证显示图片原色
+
+    float r = size / 2.0f;
+
+    // 为了简单，我们只画一个巨大的立方体，也可以使用球面
+    // 注意：纹理坐标要映射好，或者你找一张 360度全景图用 gluSphere 画
+
+    glBegin(GL_QUADS);
+    // 后墙
+    glTexCoord2f(0.0f, 0.0f); glVertex3f(-r, -r, -r);
+    glTexCoord2f(1.0f, 0.0f); glVertex3f(r, -r, -r);
+    glTexCoord2f(1.0f, 1.0f); glVertex3f(r, r, -r);
+    glTexCoord2f(0.0f, 1.0f); glVertex3f(-r, r, -r);
+
+    // 左墙
+    glTexCoord2f(0.0f, 0.0f); glVertex3f(-r, -r, r);
+    glTexCoord2f(1.0f, 0.0f); glVertex3f(-r, -r, -r);
+    glTexCoord2f(1.0f, 1.0f); glVertex3f(-r, r, -r);
+    glTexCoord2f(0.0f, 1.0f); glVertex3f(-r, r, r);
+
+    // 右墙
+    glTexCoord2f(0.0f, 0.0f); glVertex3f(r, -r, -r);
+    glTexCoord2f(1.0f, 0.0f); glVertex3f(r, -r, r);
+    glTexCoord2f(1.0f, 1.0f); glVertex3f(r, r, r);
+    glTexCoord2f(0.0f, 1.0f); glVertex3f(r, r, -r);
+
+    // 前墙（如果有必要，或者背面剔除）
+    // 顶面...
+    // 这里根据你的图片类型决定怎么贴，如果是全景图通常用球体画
+    glEnd();
+
+    glDepthMask(GL_TRUE);
+    glEnable(GL_LIGHTING);
+    glPopMatrix();
+}
+
+//void BulkLight::DrawGround(float size) {
+//    if (m_groundTex == 0) return;
+//
+//    glEnable(GL_TEXTURE_2D);
+//    glBindTexture(GL_TEXTURE_2D, m_groundTex);
+//
+//    // 设置材质反光，避免地面死白
+//    float matDif[] = { 0.9f, 0.9f, 0.9f, 1.0f };
+//    glMaterialfv(GL_FRONT, GL_DIFFUSE, matDif);
+//
+//    float y = -1.5f;
+//    float r = size;
+//    float tile = 10.0f; // 纹理重复次数：10次
+//
+//    glBegin(GL_QUADS);
+//    glNormal3f(0.0f, 1.0f, 0.0f);
+//    glTexCoord2f(0.0f, 0.0f);   glVertex3f(-r, y, -r);
+//    glTexCoord2f(0.0f, tile);   glVertex3f(-r, y, r);
+//    glTexCoord2f(tile, tile);   glVertex3f(r, y, r);
+//    glTexCoord2f(tile, 0.0f);   glVertex3f(r, y, -r);
+//    glEnd();
+//
+//    glDisable(GL_TEXTURE_2D);
+//}
